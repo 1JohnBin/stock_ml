@@ -7,6 +7,10 @@ from data.preprocessor import DataPreprocessor
 
 
 class TestDataPreprocessor:
+    def test_preprocessor_initialization(self):
+        preprocessor = DataPreprocessor()
+        assert preprocessor.data_dir is not None
+
     @pytest.fixture
     def temp_data_dir(self):
         """创建临时数据目录"""
