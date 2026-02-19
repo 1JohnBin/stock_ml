@@ -30,7 +30,7 @@ class DataPreprocessor:
     def fill_missing(self, df):
         df = df.copy()
         numeric_cols = df.select_dtypes(include=[np.number]).columns
-        df[numeric_cols] = df[numeric_cols].fillna(method='ffill')
+        df[numeric_cols] = df[numeric_cols].ffill()
         return df
 
     def process_all_stocks(self):
