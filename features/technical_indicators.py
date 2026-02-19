@@ -12,11 +12,12 @@ class TechnicalIndicators:
     def __init__(self):
         self.ta_lib_available = TA_LIB_AVAILABLE
 
-    def calculate_ma(self, df: pd.DataFrame, windows: list = None) -> pd.DataFrame:
+    def calculate_ma(self, df: pd.DataFrame, windows: list = None, copy: bool = True) -> pd.DataFrame:
         if windows is None:
             windows = [5, 10, 20]
         
-        df = df.copy()
+        if copy:
+            df = df.copy()
         
         for window in windows:
             col_name = f'MA{window}'
@@ -27,11 +28,12 @@ class TechnicalIndicators:
         
         return df
 
-    def calculate_ema(self, df: pd.DataFrame, windows: list = None) -> pd.DataFrame:
+    def calculate_ema(self, df: pd.DataFrame, windows: list = None, copy: bool = True) -> pd.DataFrame:
         if windows is None:
             windows = [12, 26]
         
-        df = df.copy()
+        if copy:
+            df = df.copy()
         
         for window in windows:
             col_name = f'EMA{window}'
@@ -42,8 +44,9 @@ class TechnicalIndicators:
         
         return df
 
-    def calculate_rsi(self, df: pd.DataFrame, period: int = 14) -> pd.DataFrame:
-        df = df.copy()
+    def calculate_rsi(self, df: pd.DataFrame, period: int = 14, copy: bool = True) -> pd.DataFrame:
+        if copy:
+            df = df.copy()
         
         if self.ta_lib_available:
             df['RSI'] = talib.RSI(df['close'].values, timeperiod=period)
@@ -51,13 +54,15 @@ class TechnicalIndicators:
             delta = df['close'].diff()
             gain = (delta.where(delta > 0, 0)).rolling(window=period).mean()
             loss = (-delta.where(delta < 0, 0)).rolling(window=period).mean()
-            rs = gain / loss
+            rs = gain / loss.replace(0, np.inf)
             df['RSI'] = 100 - (100 / (1 + rs))
+            df['RSI'] = df['RSI'].replace([np.inf, -np.inf], 100)
         
         return df
 
-    def calculate_macd(self, df: pd.DataFrame, fast: int = 12, slow: int = 26, signal: int = 9) -> pd.DataFrame:
-        df = df.copy()
+    def calculate_macd(self, df: pd.DataFrame, fast: int = 12, slow: int = 26, signal: int = 9, copy: bool = True) -> pd.DataFrame:
+        if copy:
+            df = df.copy()
         
         if self.ta_lib_available:
             df['MACD'], df['MACD_signal'], df['MACD_hist'] = talib.MACD(
@@ -75,8 +80,9 @@ class TechnicalIndicators:
         
         return df
 
-    def calculate_bollinger_bands(self, df: pd.DataFrame, window: int = 20, num_std: float = 2.0) -> pd.DataFrame:
-        df = df.copy()
+    def calculate_bollinger_bands(self, df: pd.DataFrame, window: int = 20, num_std: float = 2.0, copy: bool = True) -> pd.DataFrame:
+        if copy:
+            df = df.copy()
         
         if self.ta_lib_available:
             df['BB_upper'], df['BB_middle'], df['BB_lower'] = talib.BBANDS(
@@ -93,8 +99,9 @@ class TechnicalIndicators:
         
         return df
 
-    def calculate_atr(self, df: pd.DataFrame, period: int = 14) -> pd.DataFrame:
-        df = df.copy()
+    def calculate_atr(self, df: pd.DataFrame, period: int = 14, copy: bool = True) -> pd.DataFrame:
+        if copy:
+            df = df.copy()
         
         if self.ta_lib_available:
             df['ATR'] = talib.ATR(
@@ -104,9 +111,10 @@ class TechnicalIndicators:
                 timeperiod=period
             )
         else:
+            prev_close = df['close'].shift().fillna(df['close'])
             high_low = df['high'] - df['low']
-            high_close = np.abs(df['high'] - df['close'].shift())
-            low_close = np.abs(df['low'] - df['close'].shift())
+            high_close = np.abs(df['high'] - prev_close)
+            low_close = np.abs(df['low'] - prev_close)
             
             ranges = pd.concat([high_low, high_close, low_close], axis=1)
             true_range = ranges.max(axis=1)
@@ -114,11 +122,12 @@ class TechnicalIndicators:
         
         return df
 
-    def calculate_volume_indicators(self, df: pd.DataFrame, windows: list = None) -> pd.DataFrame:
+    def calculate_volume_indicators(self, df: pd.DataFrame, windows: list = None, copy: bool = True) -> pd.DataFrame:
         if windows is None:
             windows = [5, 10, 20]
         
-        df = df.copy()
+        if copy:
+            df = df.copy()
         
         for window in windows:
             col_name = f'Volume_MA{window}'
@@ -129,15 +138,17 @@ class TechnicalIndicators:
     def calculate_all(self, df: pd.DataFrame) -> pd.DataFrame:
         df = df.copy()
         
-        df = self.calculate_ma(df, windows=[5, 10])
-        df = self.calculate_ema(df, windows=[12, 26])
-        df = self.calculate_rsi(df, period=14)
-        df = self.calculate_macd(df)
-        df = self.calculate_bollinger_bands(df, window=20, num_std=2.0)
-        df = self.calculate_atr(df, period=14)
-        df = self.calculate_volume_indicators(df, windows=[5, 10])
+        df = self.calculate_ma(df, windows=[5, 10], copy=False)
+        df = self.calculate_ema(df, windows=[12, 26], copy=False)
+        df = self.calculate_rsi(df, period=14, copy=False)
+        df = self.calculate_macd(df, copy=False)
+        df = self.calculate_bollinger_bands(df, window=20, num_std=2.0, copy=False)
+        df = self.calculate_atr(df, period=14, copy=False)
+        df = self.calculate_volume_indicators(df, windows=[5, 10], copy=False)
         
         if 'BB_upper' in df.columns and 'BB_lower' in df.columns and 'BB_middle' in df.columns:
-            df['BB_width'] = (df['BB_upper'] - df['BB_lower']) / df['BB_middle']
+            denominator = df['BB_middle'].replace(0, np.nan)
+            df['BB_width'] = (df['BB_upper'] - df['BB_lower']) / denominator
+            df['BB_width'] = df['BB_width'].fillna(0)
         
         return df
