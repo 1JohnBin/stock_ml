@@ -3,6 +3,10 @@ pandas>=1.5.0
 numpy>=1.23.0
 lightgbm>=4.0.0
 scikit-learn>=1.3.0
+# ta-lib requires system-level C library installation before pip install:
+# macOS: brew install ta-lib
+# Windows: Download from https://ta-lib.org/ and install to C:\ta-lib
+# Linux: Download source and compile
 ta-lib>=0.4.26
 optuna>=3.4.0
 joblib>=1.3.0
