@@ -1,4 +1,5 @@
 import os
+import time
 import baostock as bs
 import pandas as pd
 import config
@@ -15,7 +16,10 @@ class StockDownloader:
 
     def login(self):
         if not self._logged_in:
-            lg = bs.login()
+            try:
+                lg = bs.login()
+            except Exception as e:
+                raise RuntimeError(f"Baostock connection failed: {e}")
             if lg.error_code != '0':
                 raise RuntimeError(f"Baostock login failed: {lg.error_msg}")
             self._logged_in = True
@@ -75,6 +79,7 @@ class StockDownloader:
             df = self.download_stock_data(stock)
             file_path = os.path.join(self.data_dir, f"{stock}.csv")
             df.to_csv(file_path, index=False)
+            time.sleep(0.5)
             if (i + 1) % 100 == 0:
                 print(f"Downloaded {i + 1}/{len(stocks)}")
         print(f"Total: {len(stocks)} stocks")
