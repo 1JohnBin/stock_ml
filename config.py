@@ -5,10 +5,6 @@ DATA_DIR = os.path.join(os.path.dirname(__file__), 'data')
 FEATURES_DIR = os.path.join(os.path.dirname(__file__), 'features')
 MODELS_DIR = os.path.join(os.path.dirname(__file__), 'models')
 
-# Baostock配置
-BAOSTOCK_USER = None  # 无需登录
-BAOSTOCK_PASSWORD = None
-
 # 股票池：A股主板（沪市600、601、603开头，深市000、001、002、003开头）
 SHANGHAI_PREFIX = ['600', '601', '603']
 SHENZHEN_PREFIX = ['000', '001', '002', '003']

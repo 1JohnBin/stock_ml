@@ -1,6 +1,6 @@
 import os
 import time
-import baostock as bs
+import akshare as ak
 import pandas as pd
 import config
 
@@ -12,62 +12,50 @@ class StockDownloader:
         self.shanghai_prefix = config.SHANGHAI_PREFIX
         self.shenzhen_prefix = config.SHENZHEN_PREFIX
         self.data_dir = config.DATA_DIR
-        self._logged_in = False
-
-    def login(self):
-        if not self._logged_in:
-            try:
-                lg = bs.login()
-            except Exception as e:
-                raise RuntimeError(f"Baostock connection failed: {e}")
-            if lg.error_code != '0':
-                raise RuntimeError(f"Baostock login failed: {lg.error_msg}")
-            self._logged_in = True
-
-    def logout(self):
-        if self._logged_in:
-            bs.logout()
-            self._logged_in = False
-
-    def __enter__(self):
-        self.login()
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        self.logout()
 
     def get_stock_list(self):
-        self.login()
-        rs = bs.query_stock_basic()
-        stock_list = []
-        while rs.next():
-            stock_list.append(rs.get_row_data())
-        df = pd.DataFrame(stock_list, columns=rs.fields)
-        codes = df['code'].tolist()
-        filtered = [c.replace('sh.', '').replace('sz.', '') for c in codes 
-                   if c.startswith(('sh.', 'sz.')) and 
-                   any(c.replace('sh.', '').replace('sz.', '').startswith(p) 
-                       for p in self.shanghai_prefix + self.shenzhen_prefix)]
+        df = ak.stock_zh_a_spot_em()
+        codes = df['代码'].tolist()
+        filtered = [c for c in codes
+                    if any(c.startswith(p)
+                           for p in self.shanghai_prefix + self.shenzhen_prefix)]
         return sorted(set(filtered))
 
     def download_stock_data(self, stock_code):
-        self.login()
-        rs = bs.query_history_k_data_plus(
-            stock_code,
-            "date,code,open,high,low,close,volume,amount,turn,pctChg",
-            start_date=self.start_date,
-            end_date=self.end_date,
-            frequency="d",
-            adjustflag="3"
+        start = self.start_date.replace('-', '')
+        end = self.end_date.replace('-', '')
+        df = ak.stock_zh_a_hist(
+            symbol=stock_code,
+            period="daily",
+            start_date=start,
+            end_date=end,
+            adjust=""
         )
-        data_list = []
-        while rs.next():
-            data_list.append(rs.get_row_data())
-        df = pd.DataFrame(data_list, columns=rs.fields)
+        if df.empty:
+            return df
+
+        df = df.rename(columns={
+            '日期': 'date',
+            '股票代码': 'code',
+            '开盘': 'open',
+            '最高': 'high',
+            '最低': 'low',
+            '收盘': 'close',
+            '成交量': 'volume',
+            '成交额': 'amount',
+            '换手率': 'turn',
+            '涨跌幅': 'pctChg',
+        })
+
+        keep_cols = ['date', 'code', 'open', 'high', 'low', 'close',
+                     'volume', 'amount', 'turn', 'pctChg']
+        df = df[[c for c in keep_cols if c in df.columns]]
         df['date'] = pd.to_datetime(df['date'])
+
         numeric_cols = ['open', 'high', 'low', 'close', 'volume', 'amount', 'turn', 'pctChg']
         for col in numeric_cols:
-            df[col] = pd.to_numeric(df[col], errors='coerce')
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors='coerce')
         return df
 
     def download_all(self, max_stocks=None):
@@ -75,11 +63,18 @@ class StockDownloader:
         stocks = self.get_stock_list()
         if max_stocks:
             stocks = stocks[:max_stocks]
+        downloaded = []
         for i, stock in enumerate(stocks):
-            df = self.download_stock_data(stock)
-            file_path = os.path.join(self.data_dir, f"{stock}.csv")
-            df.to_csv(file_path, index=False)
-            time.sleep(0.5)
+            try:
+                df = self.download_stock_data(stock)
+                if not df.empty:
+                    file_path = os.path.join(self.data_dir, f"{stock}.csv")
+                    df.to_csv(file_path, index=False)
+                    downloaded.append(stock)
+            except Exception as e:
+                print(f"Failed to download {stock}: {e}")
+            time.sleep(0.3)
             if (i + 1) % 100 == 0:
                 print(f"Downloaded {i + 1}/{len(stocks)}")
-        print(f"Total: {len(stocks)} stocks")
+        print(f"Total: {len(downloaded)} stocks downloaded")
+        return downloaded

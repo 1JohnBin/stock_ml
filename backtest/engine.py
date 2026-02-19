@@ -3,238 +3,195 @@ import pandas as pd
 import numpy as np
 from config import INITIAL_CAPITAL, COMMISSION_RATE, MIN_COMMISSION, STAMP_TAX_RATE, SLIPPAGE
 
+
 class BacktestEngine:
     def __init__(self, initial_capital=INITIAL_CAPITAL, commission_rate=COMMISSION_RATE,
                  min_commission=MIN_COMMISSION, stamp_tax_rate=STAMP_TAX_RATE,
-                 slippage=SLIPPAGE, max_positions=5):
+                 slippage=SLIPPAGE, max_positions=5,
+                 stop_loss_pct=0.03, take_profit_pct=0.05, max_hold_days=5,
+                 top_n_per_day=3):
         self.initial_capital = initial_capital
         self.commission_rate = commission_rate
         self.min_commission = min_commission
         self.stamp_tax_rate = stamp_tax_rate
         self.slippage = slippage
         self.max_positions = max_positions
-        
-        self.reset()
-    
-    def reset(self):
-        """重置回测状态"""
-        self.capital = self.initial_capital
-        self.positions = {}  # {stock_code: {'shares': int, 'entry_price': float, 'entry_date': date}}
-        self.trades = []
-        self.portfolio_values = []
-        self.dates = []
-    
-    def calculate_commission(self, amount):
-        """计算交易佣金"""
-        commission = amount * self.commission_rate
-        return max(commission, self.min_commission)
-    
-    def execute_trade(self, date, stock_code, signal, price, shares=None):
-        """执行交易"""
-        trade_price = price * (1 + self.slippage if signal > 0 else 1 - self.slippage)
-        
-        if signal > 0:  # 买入
-            if shares is None:
-                # 计算可买入股数（每只股票平均分配资金）
-                available_per_stock = self.capital / self.max_positions
-                shares = int(available_per_stock // trade_price)
-            
-            if shares <= 0:
-                return False
-            
-            cost = trade_price * shares
-            commission = self.calculate_commission(cost)
-            total_cost = cost + commission
-            
-            if total_cost > self.capital:
-                # 调整股数
-                shares = int((self.capital - commission) // trade_price)
-                if shares <= 0:
-                    return False
-                cost = trade_price * shares
-                commission = self.calculate_commission(cost)
-                total_cost = cost + commission
-            
-            # 更新状态
-            self.capital -= total_cost
-            self.positions[stock_code] = {
-                'shares': shares,
-                'entry_price': trade_price,
-                'entry_date': date,
-                'stop_loss': trade_price * 0.98,  # 止损-2%
-                'take_profit': trade_price * 1.03  # 止盈+3%
-            }
-            
-            self.trades.append({
-                'date': date,
-                'stock_code': stock_code,
-                'action': 'buy',
-                'price': trade_price,
-                'shares': shares,
-                'commission': commission,
-                'total_cost': total_cost
-            })
-            
-            return True
-        
-        elif signal < 0:  # 卖出
-            if stock_code not in self.positions:
-                return False
-            
-            position = self.positions[stock_code]
-            shares = position['shares']
-            revenue = trade_price * shares
-            commission = self.calculate_commission(revenue)
-            stamp_tax = revenue * self.stamp_tax_rate
-            net_revenue = revenue - commission - stamp_tax
-            
-            # 计算盈亏
-            pnl = (trade_price - position['entry_price']) * shares - commission - stamp_tax
-            
-            # 更新状态
-            self.capital += net_revenue
-            del self.positions[stock_code]
-            
-            self.trades.append({
-                'date': date,
-                'stock_code': stock_code,
-                'action': 'sell',
-                'price': trade_price,
-                'shares': shares,
-                'commission': commission,
-                'stamp_tax': stamp_tax,
-                'pnl': pnl,
-                'net_revenue': net_revenue
-            })
-            
-            return True
-        
-        return False
-    
-    def check_stop_loss_take_profit(self, date, stock_code, price):
-        """检查止损止盈"""
-        if stock_code not in self.positions:
-            return False
-        
-        position = self.positions[stock_code]
-        
-        # 检查止损
-        if price <= position['stop_loss']:
-            self.execute_trade(date, stock_code, -1, price)
-            return True
-        
-        # 检查止盈
-        if price >= position['take_profit']:
-            self.execute_trade(date, stock_code, -1, price)
-            return True
-        
-        # 检查持有时间超过3天
-        if (date - position['entry_date']).days >= 3:
-            self.execute_trade(date, stock_code, -1, price)
-            return True
-        
-        return False
-    
+        self.stop_loss_pct = stop_loss_pct
+        self.take_profit_pct = take_profit_pct
+        self.max_hold_days = max_hold_days
+        self.top_n_per_day = top_n_per_day
+
     def run(self, prices_df, signals_df):
-        """运行回测"""
-        self.reset()
-        
-        # 按日期排序
-        dates = sorted(prices_df['date'].unique())
-        
+        capital = self.initial_capital
+        positions = {}  # {stock: {shares, entry_price, hold_days, highest}}
+        trades = []
+        portfolio_values = []
+        date_list = []
+
+        # Pre-index for O(1) lookups
+        price_map = {}
+        for _, row in prices_df.iterrows():
+            d = row['date']
+            sc = row['stock_code']
+            price_map.setdefault(d, {})[sc] = row['close']
+
+        signal_map = {}
+        for _, row in signals_df.iterrows():
+            d = row['date']
+            sc = row['stock_code']
+            sig = row['signal']
+            pred = row.get('predicted_return', 0)
+            signal_map.setdefault(d, []).append((sc, sig, pred))
+
+        dates = sorted(price_map.keys())
+        sl_pct = self.slippage
+        comm_rate = self.commission_rate
+        min_comm = self.min_commission
+        stamp_rate = self.stamp_tax_rate
+
         for date in dates:
-            self.dates.append(date)
-            
-            # 获取当日价格数据
-            daily_prices = prices_df[prices_df['date'] == date].set_index('stock_code')
-            
-            # 获取当日信号
-            daily_signals = signals_df[signals_df['date'] == date].set_index('stock_code')
-            
-            # 先检查现有持仓的止损止盈
-            for stock_code in list(self.positions.keys()):
-                if stock_code in daily_prices.index:
-                    price = daily_prices.loc[stock_code, 'close']
-                    self.check_stop_loss_take_profit(date, stock_code, price)
-            
-            # 执行新信号
-            for stock_code, row in daily_signals.iterrows():
-                if stock_code in daily_prices.index:
-                    signal = row['signal']
-                    price = daily_prices.loc[stock_code, 'close']
-                    
-                    if signal > 0 and len(self.positions) < self.max_positions:
-                        self.execute_trade(date, stock_code, signal, price)
-                    elif signal < 0 and stock_code in self.positions:
-                        self.execute_trade(date, stock_code, signal, price)
-            
-            # 计算当日投资组合价值
-            portfolio_value = self.capital
-            for stock_code, position in self.positions.items():
-                if stock_code in daily_prices.index:
-                    price = daily_prices.loc[stock_code, 'close']
-                    portfolio_value += price * position['shares']
-            
-            self.portfolio_values.append(portfolio_value)
-        
-        # 生成回测结果
-        results = pd.DataFrame({
-            'date': self.dates,
-            'portfolio_value': self.portfolio_values
-        })
-        
+            day_prices = price_map[date]
+            date_list.append(date)
+
+            # 1) Check exits for existing positions
+            for sc in list(positions.keys()):
+                if sc not in day_prices:
+                    continue
+                pos = positions[sc]
+                price = day_prices[sc]
+
+                if price > pos['highest']:
+                    pos['highest'] = price
+
+                pnl_pct = (price - pos['entry_price']) / pos['entry_price']
+                pos['hold_days'] += 1
+                sell = False
+                reason = ''
+
+                if pnl_pct <= -self.stop_loss_pct:
+                    sell, reason = True, 'stop_loss'
+                elif pnl_pct >= self.take_profit_pct:
+                    sell, reason = True, 'take_profit'
+                elif pos['highest'] > pos['entry_price']:
+                    drop = (price - pos['highest']) / pos['highest']
+                    if drop <= -0.02 and pnl_pct > 0:
+                        sell, reason = True, 'trailing'
+                if not sell and pos['hold_days'] >= self.max_hold_days:
+                    sell, reason = True, 'max_hold'
+
+                if sell:
+                    tp = price * (1 - sl_pct)
+                    rev = tp * pos['shares']
+                    comm = max(rev * comm_rate, min_comm)
+                    tax = rev * stamp_rate
+                    net = rev - comm - tax
+                    pnl = net - (pos['entry_price'] * pos['shares'] + max(pos['entry_price'] * pos['shares'] * comm_rate, min_comm))
+                    capital += net
+                    trades.append({'date': date, 'stock_code': sc, 'action': 'sell',
+                                   'price': tp, 'shares': pos['shares'], 'pnl': pnl, 'reason': reason})
+                    del positions[sc]
+
+            # 2) Sell signals
+            day_sigs = signal_map.get(date, [])
+            for (sc, sig, pred) in day_sigs:
+                if sig < 0 and sc in positions and sc in day_prices:
+                    pos = positions[sc]
+                    price = day_prices[sc]
+                    tp = price * (1 - sl_pct)
+                    rev = tp * pos['shares']
+                    comm = max(rev * comm_rate, min_comm)
+                    tax = rev * stamp_rate
+                    net = rev - comm - tax
+                    pnl = net - (pos['entry_price'] * pos['shares'] + max(pos['entry_price'] * pos['shares'] * comm_rate, min_comm))
+                    capital += net
+                    trades.append({'date': date, 'stock_code': sc, 'action': 'sell',
+                                   'price': tp, 'shares': pos['shares'], 'pnl': pnl, 'reason': 'signal'})
+                    del positions[sc]
+
+            # 3) Buy signals: top N by predicted return
+            buys = sorted([(sc, sig, pred) for (sc, sig, pred) in day_sigs if sig > 0],
+                          key=lambda x: -x[2])
+            buys = buys[:self.top_n_per_day]
+
+            port_value = capital
+            for sc2, pos2 in positions.items():
+                if sc2 in day_prices:
+                    port_value += day_prices[sc2] * pos2['shares']
+
+            for (sc, sig, pred) in buys:
+                if len(positions) >= self.max_positions:
+                    break
+                if sc in positions or sc not in day_prices:
+                    continue
+                price = day_prices[sc]
+                tp = price * (1 + sl_pct)
+                alloc = min(capital * 0.95, port_value / self.max_positions)
+                shares = int(alloc // tp // 100) * 100
+                if shares <= 0:
+                    continue
+                cost = tp * shares
+                comm = max(cost * comm_rate, min_comm)
+                total = cost + comm
+                if total > capital:
+                    shares -= 100
+                    if shares <= 0:
+                        continue
+                    cost = tp * shares
+                    comm = max(cost * comm_rate, min_comm)
+                    total = cost + comm
+                capital -= total
+                positions[sc] = {'shares': shares, 'entry_price': tp, 'hold_days': 0, 'highest': tp}
+                trades.append({'date': date, 'stock_code': sc, 'action': 'buy',
+                               'price': tp, 'shares': shares, 'commission': comm})
+
+            # Portfolio value
+            pv = capital
+            for sc, pos in positions.items():
+                if sc in day_prices:
+                    pv += day_prices[sc] * pos['shares']
+            portfolio_values.append(pv)
+
+        results = pd.DataFrame({'date': date_list, 'portfolio_value': portfolio_values})
         results['returns'] = results['portfolio_value'].pct_change()
-        results['cumulative_returns'] = (1 + results['returns']).cumprod() - 1
-        
-        # 计算交易统计
-        trades_df = pd.DataFrame(self.trades)
-        
+        trades_df = pd.DataFrame(trades) if trades else pd.DataFrame()
         return results, trades_df
-    
+
     def calculate_metrics(self, results, trades_df):
-        """计算回测指标"""
-        if trades_df.empty:
-            return {
-                'total_trades': 0,
-                'win_rate': 0,
-                'avg_return': 0,
-                'sharpe_ratio': 0,
-                'max_drawdown': 0
-            }
-        
-        # 胜率
-        profitable_trades = trades_df[trades_df['action'] == 'sell']['pnl'] > 0
-        win_rate = profitable_trades.mean() if len(profitable_trades) > 0 else 0
-        
-        # 夏普比率（假设无风险利率为0）
-        returns = results['returns'].dropna()
-        if returns.std() > 0:
-            sharpe_ratio = returns.mean() / returns.std() * np.sqrt(252)
+        if trades_df.empty or results.empty:
+            return {'total_trades': 0, 'win_rate': 0, 'avg_return': 0,
+                    'sharpe_ratio': 0, 'max_drawdown': 0, 'profit_factor': 0,
+                    'final_value': self.initial_capital}
+
+        sells = trades_df[trades_df['action'] == 'sell']
+        if sells.empty:
+            win_rate, profit_factor, avg_pnl = 0, 0, 0
         else:
-            sharpe_ratio = 0
-        
-        # 最大回撤
-        cumulative = results['portfolio_value']
-        running_max = cumulative.expanding().max()
-        drawdown = (cumulative - running_max) / running_max
-        max_drawdown = drawdown.min()
-        
-        # 年化收益率
-        total_days = (results['date'].max() - results['date'].min()).days
-        if total_days > 0:
-            total_return = results['portfolio_value'].iloc[-1] / results['portfolio_value'].iloc[0] - 1
-            annual_return = (1 + total_return) ** (365 / total_days) - 1
+            win_rate = (sells['pnl'] > 0).mean()
+            tp = sells.loc[sells['pnl'] > 0, 'pnl'].sum()
+            tl = abs(sells.loc[sells['pnl'] <= 0, 'pnl'].sum())
+            profit_factor = tp / tl if tl > 0 else float('inf')
+            avg_pnl = sells['pnl'].mean()
+
+        rets = results['returns'].dropna()
+        sharpe = rets.mean() / rets.std() * np.sqrt(252) if len(rets) > 1 and rets.std() > 0 else 0
+
+        cum = results['portfolio_value']
+        peak = cum.expanding().max()
+        dd = (cum - peak) / peak
+        max_dd = dd.min()
+
+        results_c = results.copy()
+        results_c['date'] = pd.to_datetime(results_c['date'])
+        days = (results_c['date'].max() - results_c['date'].min()).days
+        if days > 0:
+            total_ret = cum.iloc[-1] / cum.iloc[0] - 1
+            annual = (1 + total_ret) ** (365 / days) - 1
         else:
-            annual_return = 0
-        
-        metrics = {
-            'total_trades': len(trades_df),
-            'win_rate': win_rate,
-            'avg_return': annual_return,
-            'sharpe_ratio': sharpe_ratio,
-            'max_drawdown': max_drawdown,
-            'avg_holding_days': 0,  # 需要额外计算
-            'profit_factor': 0      # 需要额外计算
+            annual = 0
+
+        return {
+            'total_trades': len(sells), 'win_rate': win_rate,
+            'avg_return': annual, 'sharpe_ratio': sharpe,
+            'max_drawdown': max_dd, 'profit_factor': profit_factor,
+            'avg_pnl': avg_pnl, 'final_value': cum.iloc[-1],
         }
-        
-        return metrics
